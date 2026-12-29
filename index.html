@@ -41,6 +41,13 @@
     button:disabled { opacity: 0.5; }
     .mic { background: #2e7d32; flex: 1; }
     #status { font-size: 0.85rem; color: #aaa; min-height: 1.2em; }
+    .voice-row { display: flex; gap: 8px; align-items: center; }
+    .voice-row label { font-size: 0.85rem; color: #aaa; white-space: nowrap; }
+    .voice-row select {
+      flex: 1; min-width: 0; padding: 9px; border-radius: 8px; border: 1px solid #444;
+      background: #222; color: #eee; font-size: 0.9rem;
+    }
+    button.secondary { background: #333; }
   </style>
 </head>
 <body>
@@ -59,6 +66,11 @@
   <div class="row">
     <button id="micBtn" class="mic">🎤 Говорить</button>
   </div>
+  <div class="voice-row">
+    <label for="voiceSelect">Голос</label>
+    <select id="voiceSelect" aria-label="Голос озвучки"></select>
+    <button id="testVoiceBtn" class="secondary">🔊 Проверить</button>
+  </div>
   <script>
     const API_BASE = 'https://deepseek-alisa-vfq6.onrender.com';
     const ENDPOINTS = {
@@ -74,17 +86,65 @@
     let isNewSession = true;
     let isBusy = false;
     let recognition = null;
+    const VOICE_KEY = 'ttsVoiceURI';
+    const PERSONA_TONE = {
+      vera: { pitch: 1.05, rate: 0.95 },
+      zakhar: { pitch: 0.8, rate: 1.0 },
+      assistant: { pitch: 1.0, rate: 1.05 }
+    };
 
     const responseEl = document.getElementById('response');
     const statusEl = document.getElementById('status');
     const textInput = document.getElementById('textInput');
     const sendBtn = document.getElementById('sendBtn');
     const micBtn = document.getElementById('micBtn');
+    const voiceSelect = document.getElementById('voiceSelect');
+    const testVoiceBtn = document.getElementById('testVoiceBtn');
 
     function newSession() {
       sessionId = 'phone-' + currentPersona + '-' + Date.now();
       isNewSession = true;
     }
+
+    function getSavedVoice() {
+      try { return localStorage.getItem(VOICE_KEY) || ''; } catch (e) { return ''; }
+    }
+
+    function populateVoices() {
+      if (!('speechSynthesis' in window)) return;
+      const voices = speechSynthesis.getVoices();
+      const ru = voices.filter(v => v.lang && v.lang.toLowerCase().startsWith('ru'));
+      const list = ru.length ? ru : voices;
+      const saved = voiceSelect.value || getSavedVoice();
+      voiceSelect.innerHTML = '';
+      const auto = document.createElement('option');
+      auto.value = '';
+      auto.textContent = ru.length ? 'Системный русский' : 'Системный';
+      voiceSelect.appendChild(auto);
+      list.forEach((v) => {
+        const opt = document.createElement('option');
+        opt.value = v.voiceURI;
+        opt.textContent = v.name + ' (' + v.lang + ')';
+        voiceSelect.appendChild(opt);
+      });
+      const options = Array.from(voiceSelect.options);
+      if (options.some(o => o.value === saved)) voiceSelect.value = saved;
+    }
+
+    if ('speechSynthesis' in window) {
+      populateVoices();
+      speechSynthesis.onvoiceschanged = populateVoices;
+    }
+
+    voiceSelect.addEventListener('change', () => {
+      try { localStorage.setItem(VOICE_KEY, voiceSelect.value); } catch (e) {}
+    });
+
+    testVoiceBtn.addEventListener('click', () => {
+      if (isBusy) return;
+      populateVoices();
+      speak('Здравствуй. Вот так звучит мой голос.');
+    });
 
     document.querySelectorAll('.personas button').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -93,7 +153,7 @@
         btn.classList.add('active');
         currentPersona = btn.dataset.persona;
         newSession();
-        speechSynthesis.cancel();
+        if ('speechSynthesis' in window) speechSynthesis.cancel();
         responseEl.textContent = 'Личность: ' + btn.textContent + '. Скажите что-нибудь.';
         statusEl.textContent = '';
       });
@@ -105,7 +165,7 @@
       sendBtn.disabled = true;
       micBtn.disabled = true;
       statusEl.textContent = 'Думаю...';
-      speechSynthesis.cancel();
+      if ('speechSynthesis' in window) speechSynthesis.cancel();
 
       const wakeTimer = setTimeout(() => {
         if (isBusy) statusEl.textContent = 'Сервер просыпается, подождите...';
@@ -156,14 +216,24 @@
     }
 
     function speak(text) {
-      if (!('speechSynthesis' in window)) return;
+      if (!('speechSynthesis' in window)) {
+        statusEl.textContent = 'Озвучка недоступна в этом браузере.';
+        return;
+      }
       speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'ru-RU';
       const voices = speechSynthesis.getVoices();
-      const ru = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('ru'));
-      if (ru) utter.voice = ru;
-      speechSynthesis.speak(utter);
+      const chosen = voices.find(v => v.voiceURI === voiceSelect.value);
+      const voice = chosen || voices.find(v => v.lang && v.lang.toLowerCase().startsWith('ru'));
+      if (voice) {
+        utter.voice = voice;
+        utter.lang = voice.lang;
+      }
+      const tone = PERSONA_TONE[currentPersona] || { pitch: 1, rate: 1 };
+      utter.pitch = tone.pitch;
+      utter.rate = tone.rate;
+      setTimeout(() => speechSynthesis.speak(utter), 80);
     }
 
     sendBtn.addEventListener('click', () => {
@@ -207,7 +277,7 @@
       };
       micBtn.addEventListener('click', () => {
         if (isBusy) return;
-        speechSynthesis.cancel();
+        if ('speechSynthesis' in window) speechSynthesis.cancel();
         micBtn.disabled = true;
         micBtn.textContent = 'Слушаю...';
         statusEl.textContent = 'Говорите...';
