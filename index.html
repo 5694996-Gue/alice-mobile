@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <title>Субличности</title>
+  <link rel="manifest" href="manifest.json">
+  <meta name="theme-color" content="#111111">
+  <link rel="icon" href="icon-192.png">
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      padding-bottom: calc(16px + env(safe-area-inset-bottom));
+      background: #111; color: #eee;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex; flex-direction: column; gap: 12px;
+      min-height: 100vh;
+    }
+    h1 { font-size: 1.2rem; margin: 0; }
+    .personas { display: flex; gap: 8px; }
+    .personas button {
+      flex: 1; padding: 10px; border-radius: 8px; border: 1px solid #444;
+      background: #222; color: #eee; font-size: 0.95rem;
+    }
+    .personas button.active { background: #3a6ea5; border-color: #3a6ea5; }
+    #response {
+      flex: 1; background: #1a1a1a; border: 1px solid #333; border-radius: 8px;
+      padding: 12px; white-space: pre-wrap; overflow-y: auto; min-height: 120px;
+    }
+    .row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1; min-width: 0; padding: 10px; border-radius: 8px; border: 1px solid #444;
+      background: #222; color: #eee; font-size: 1rem;
+    }
+    button {
+      padding: 10px 14px; border-radius: 8px; border: none;
+      background: #3a6ea5; color: white; font-size: 1rem;
+    }
+    button:disabled { opacity: 0.5; }
+    .mic { background: #2e7d32; flex: 1; }
+    #status { font-size: 0.85rem; color: #aaa; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <h1>Субличности</h1>
+  <div class="personas">
+    <button data-persona="vera" class="active">Вера</button>
+    <button data-persona="zakhar">Захар</button>
+    <button data-persona="assistant">Ассистент</button>
+  </div>
+  <div id="response" aria-live="polite">Выберите личность и скажите что-нибудь.</div>
+  <div id="status" role="status"></div>
+  <div class="row">
+    <input type="text" id="textInput" placeholder="Текст сообщения..." autocomplete="off">
+    <button id="sendBtn">Отправить</button>
+  </div>
+  <div class="row">
+    <button id="micBtn" class="mic">🎤 Говорить</button>
+  </div>
+  <script>
+    const API_BASE = 'https://deepseek-alisa-vfq6.onrender.com';
+    const ENDPOINTS = {
+      vera: API_BASE + '/webhook/vera',
+      zakhar: API_BASE + '/webhook/zakhar',
+      assistant: API_BASE + '/webhook/assistant'
+    };
+    const TIMEOUT_MS = 60000;
+    const WAKE_HINT_DELAY_MS = 4000;
+
+    let currentPersona = 'vera';
+    let sessionId = 'phone-' + Date.now();
+    let isNewSession = true;
+    let isBusy = false;
+    let recognition = null;
+
+    const responseEl = document.getElementById('response');
+    const statusEl = document.getElementById('status');
+    const textInput = document.getElementById('textInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const micBtn = document.getElementById('micBtn');
+
+    function newSession() {
+      sessionId = 'phone-' + currentPersona + '-' + Date.now();
+      isNewSession = true;
+    }
+
+    document.querySelectorAll('.personas button').forEach(btn => {
+      btn.addEventListener('click', () => {
+        if (isBusy) return;
+        document.querySelectorAll('.personas button').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        currentPersona = btn.dataset.persona;
+        newSession();
+        speechSynthesis.cancel();
+        responseEl.textContent = 'Личность: ' + btn.textContent + '. Скажите что-нибудь.';
+        statusEl.textContent = '';
+      });
+    });
+
+    async function sendCommand(text) {
+      if (isBusy || !text.trim()) return;
+      isBusy = true;
+      sendBtn.disabled = true;
+      micBtn.disabled = true;
+      statusEl.textContent = 'Думаю...';
+      speechSynthesis.cancel();
+
+      const wakeTimer = setTimeout(() => {
+        if (isBusy) statusEl.textContent = 'Сервер просыпается, подождите...';
+      }, WAKE_HINT_DELAY_MS);
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+
+      const payload = {
+        meta: { locale: 'ru-RU', timezone: 'Europe/Moscow', client_id: 'phone', interfaces: {} },
+        session: {
+          new: isNewSession,
+          session_id: sessionId,
+          message_id: 0,
+          skill_id: 'phone',
+          user: { user_id: 'andrey' }
+        },
+        request: { command: text, original_utterance: text, type: 'SimpleUtterance' },
+        version: '1.0'
+      };
+
+      try {
+        const res = await fetch(ENDPOINTS[currentPersona], {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: controller.signal
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        const answer = (data.response && data.response.text) ? data.response.text : 'Нет текста в ответе';
+        responseEl.textContent = answer;
+        statusEl.textContent = '';
+        isNewSession = false;
+        speak(answer);
+      } catch (e) {
+        statusEl.textContent = e.name === 'AbortError'
+          ? 'Таймаут (60 сек). Сервер просыпается дольше обычного.'
+          : 'Ошибка: ' + e.message;
+      } finally {
+        clearTimeout(timeout);
+        clearTimeout(wakeTimer);
+        isBusy = false;
+        sendBtn.disabled = false;
+        micBtn.disabled = !recognition;
+        micBtn.textContent = recognition ? '🎤 Говорить' : '🎤 Нет распознавания';
+      }
+    }
+
+    function speak(text) {
+      if (!('speechSynthesis' in window)) return;
+      speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = 'ru-RU';
+      const voices = speechSynthesis.getVoices();
+      const ru = voices.find(v => v.lang && v.lang.toLowerCase().startsWith('ru'));
+      if (ru) utter.voice = ru;
+      speechSynthesis.speak(utter);
+    }
+
+    sendBtn.addEventListener('click', () => {
+      const text = textInput.value;
+      textInput.value = '';
+      sendCommand(text);
+    });
+    textInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        const text = textInput.value;
+        textInput.value = '';
+        sendCommand(text);
+      }
+    });
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      recognition = new SpeechRecognition();
+      recognition.lang = 'ru-RU';
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      recognition.onresult = (e) => {
+        const text = e.results[0][0].transcript;
+        textInput.value = text;
+        sendCommand(text);
+      };
+      recognition.onerror = (e) => {
+        const messages = {
+          'not-allowed': 'Нет доступа к микрофону. Разрешите его в настройках Chrome.',
+          'service-not-allowed': 'Нет доступа к микрофону. Разрешите его в настройках Chrome.',
+          'no-speech': 'Речь не распознана. Попробуйте ещё раз.',
+          'network': 'Распознавание речи требует интернета.'
+        };
+        statusEl.textContent = messages[e.error] || ('Ошибка распознавания: ' + e.error);
+        micBtn.disabled = false;
+        micBtn.textContent = '🎤 Говорить';
+      };
+      recognition.onend = () => {
+        micBtn.textContent = '🎤 Говорить';
+        if (!isBusy) micBtn.disabled = false;
+      };
+      micBtn.addEventListener('click', () => {
+        if (isBusy) return;
+        speechSynthesis.cancel();
+        micBtn.disabled = true;
+        micBtn.textContent = 'Слушаю...';
+        statusEl.textContent = 'Говорите...';
+        try {
+          recognition.start();
+        } catch (err) {
+          micBtn.disabled = false;
+          micBtn.textContent = '🎤 Говорить';
+          statusEl.textContent = 'Не удалось включить микрофон. Попробуйте ещё раз.';
+        }
+      });
+    } else {
+      micBtn.disabled = true;
+      micBtn.textContent = '🎤 Нет распознавания';
+      statusEl.textContent = 'Распознавание речи недоступно. Используйте Chrome и текстовый ввод.';
+    }
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+  </script>
+</body>
+</html>
